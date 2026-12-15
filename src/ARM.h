@@ -370,6 +370,7 @@ public:
     u32 ReadMem(u32 addr, int size) override;
     void WriteMem(u32 addr, int size, u32 v) override;
 #endif
+    bool CheckBkpt();
 
 protected:
     u8 BusRead8(u32 addr) override;

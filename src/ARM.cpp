@@ -66,10 +66,27 @@ void ARM::GdbCheckC()
     }
     else GdbCheckB();
 }
+bool ARMv5::CheckBkpt()
+{
+    bool thumb = (CPSR & 0x20) != 0;
+    u32 instr = thumb ? CurInstr & 0xFFFF : CurInstr;
+    bool isBkpt = thumb ? (instr == 0xBE00) : (instr == 0xE1200070);
+
+    if (!isBkpt)
+        return false;
+
+    u32 pc_real = R[15] - (thumb ? 2 : 4);
+    Gdb::StubState st = GdbStub.Enter(true, Gdb::TgtStatus::SingleStep, pc_real);
+    IsSingleStep = st == Gdb::StubState::Step;
+    BreakReq = st == Gdb::StubState::Attach || st == Gdb::StubState::Break;
+
+    return true;
+}
 #else
 void ARM::GdbCheckA() {}
 void ARM::GdbCheckB() {}
 void ARM::GdbCheckC() {}
+bool ARMv5::CheckBkpt() { return false; }
 #endif
 
 
@@ -657,6 +674,7 @@ void ARMv5::Execute()
         else
 #endif
         {
+            bool isBkpt = false;
             if (CPSR & 0x20) // THUMB
             {
                 if constexpr (mode == CPUExecuteMode::InterpreterGDB)
@@ -669,9 +687,14 @@ void ARMv5::Execute()
                 if (R[15] & 0x2) { NextInstr[1] >>= 16; CodeCycles = 0; }
                 else             NextInstr[1] = CodeRead32(R[15], false);
 
-                // actually execute
-                u32 icode = (CurInstr >> 6) & 0x3FF;
-                ARMInterpreter::THUMBInstrTable[icode](this);
+                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
+                    isBkpt = CheckBkpt();
+
+                if (!isBkpt) {
+                    // actually execute
+                    u32 icode = (CurInstr >> 6) & 0x3FF;
+                    ARMInterpreter::THUMBInstrTable[icode](this);
+                }
             }
             else
             {
@@ -684,18 +707,23 @@ void ARMv5::Execute()
                 NextInstr[0] = NextInstr[1];
                 NextInstr[1] = CodeRead32(R[15], false);
 
+                if constexpr (mode == CPUExecuteMode::InterpreterGDB)
+                    isBkpt = CheckBkpt();
+
                 // actually execute
-                if (CheckCondition(CurInstr >> 28))
-                {
-                    u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
-                    ARMInterpreter::ARMInstrTable[icode](this);
+                if (!isBkpt) {
+                    if (CheckCondition(CurInstr >> 28))
+                    {
+                        u32 icode = ((CurInstr >> 4) & 0xF) | ((CurInstr >> 16) & 0xFF0);
+                        ARMInterpreter::ARMInstrTable[icode](this);
+                    }
+                    else if ((CurInstr & 0xFE000000) == 0xFA000000)
+                    {
+                        ARMInterpreter::A_BLX_IMM(this);
+                    }
+                    else
+                        AddCycles_C();
                 }
-                else if ((CurInstr & 0xFE000000) == 0xFA000000)
-                {
-                    ARMInterpreter::A_BLX_IMM(this);
-                }
-                else
-                    AddCycles_C();
             }
 
             // TODO optimize this shit!!!
